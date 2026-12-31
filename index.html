@@ -12,88 +12,49 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header><h1>SpeakUp</h1><button id="install" hidden>Install app</button></header>
-<main>
-  <section class="stage">
-    <canvas id="screen" width="720" height="1280" aria-label="Video preview"></canvas>
-    <input type="range" id="bar" value="0" max="1" step="any" aria-label="Position in video">
-    <output id="pos">0.0s / 0.0s</output>
-  </section>
-  <div id="editor">
-    <section>
-      <h2>Pictures and videos</h2>
-      <div class="pair">
-      <label class="add">Add pictures<input id="imgIn" type="file" accept="image/*" multiple></label>
-        <label class="add">Add videos<input id="vidIn" type="file" accept="video/*"></label>
-      </div>
-      <p class="hint">Videos can be up to 3 minutes long.</p>
-    </section>
-    <section>
-      <h2>Sounds</h2>
-      <div class="pair">
-        <label class="add">Add sounds<input id="sndIn" type="file" accept="audio/*" multiple></label>
-        <button id="rec" class="add">Record</button>
-      </div>
-    </section>
-    <section>
-      <h2>Timeline</h2>
-      <div class="pair"><button id="zout">Zoom out</button><button id="zin">Zoom in</button></div>
-      <div class="pair history"><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button></div>
-      <div id="scroll"><div id="track"><div id="ruler">Tap here to move the playhead</div><div id="pics"></div><div id="sounds"></div><div id="head"></div></div></div>
-      <p class="hint">Tap an item, then drag it. Drag its white edges to trim.</p>
-      <div id="tools" hidden>
-        <div class="pair"><button id="split">Split at playhead</button><button id="join">Join</button><button id="del">Delete</button></div>
-        <div id="cropBox">
-          <label>Crop zoom<input id="cz" type="range" min="1" max="4" step="0.01"></label>
-          <label>Left / right<input id="cx" type="range" min="0" max="1" step="0.01"></label>
-          <label>Up / down<input id="cy" type="range" min="0" max="1" step="0.01"></label>
-          <label>Transition in<select id="itemFx">
-        <option value="fade">Fade</option><option value="cut">None (cut)</option>
-        <option value="left">Slide left</option><option value="up">Slide up</option>
-        <option value="zoom">Zoom in</option><option value="wipe">Wipe</option>
-      </select></label>
-        </div>
-      </div>
-    </section>
-    <section class="settings">
-      <label>Title<input id="title" maxlength="40" placeholder="Optional"></label>
-      <label>Shape<select id="shape">
-        <option value="720x1280">Tall 9:16</option>
-        <option value="720x720">Square 1:1</option>
-        <option value="1280x720">Wide 16:9</option>
-      </select></label>
-      <label>Wave color<input id="color" type="color" value="#ffc53d"></label>
-    </section>
-    <section class="settings">
-      <label>Transition<select id="fx">
-        <option value="fade">Fade</option><option value="cut">None (cut)</option>
-        <option value="left">Slide left</option><option value="up">Slide up</option>
-        <option value="zoom">Zoom in</option><option value="wipe">Wipe</option>
-      </select></label>
-      <label>Seconds<input id="dur" type="number" min="0.2" max="3" step="0.1" value="0.6"></label>
-      <button id="fxAll">Use this transition on all pictures</button>
-    </section>
-    <button id="clear">Clear project</button>
+<section id="start" hidden>
+  <h1>SpeakUp</h1>
+  <p>Choose your video shape.</p>
+  <div class="shapes">
+    <button data-shape="720x1280"><i style="aspect-ratio:9/16"></i>Tall</button>
+    <button data-shape="720x720"><i style="aspect-ratio:1"></i>Square</button>
+    <button data-shape="1280x720"><i style="aspect-ratio:16/9"></i>Wide</button>
   </div>
-  <div id="result" hidden>
-    <video id="video" controls playsinline></video>
-    <div class="pair">
-      <a id="download" class="primary" download="SpeakUp.mp4">Download SpeakUp.mp4</a>
-      <button id="share">Share</button>
-    </div>
+  <footer>Join: <a href="https://chat.whatsapp.com/DHz4JB9D1FF1iREzSLNFUL" target="_blank" rel="noopener">Developer community</a></footer>
+</section>
+
+<main id="studio" hidden>
+  <header>
+    <label class="btn" id="who"><img id="face" alt="" hidden><span id="faceText">Add avatar</span><input id="avaIn" type="file" accept="image/*"></label>
+    <input id="name" maxlength="30" placeholder="Your name" aria-label="Your name">
+    <button id="reset">New</button>
+  </header>
+  <div class="stage"><canvas id="screen" aria-label="Video preview. Swipe to change slide."></canvas></div>
+  <p id="msg" role="status"></p>
+  <div id="strip">
+    <label class="btn add">+ Add<input id="mediaIn" type="file" accept="image/*,video/*" multiple></label>
+  </div>
+  <div class="row nav">
+    <button id="prev" aria-label="Previous slide">‹</button>
+    <button id="rec">Record</button>
+    <button id="next" aria-label="Next slide">›</button>
+  </div>
+  <div class="row">
+    <button id="remove">Remove slide</button>
+    <button id="undo">Delete last part</button>
+    <button id="make" class="gold">Export MP4</button>
   </div>
 </main>
-<footer>by Agunechemba Ekene · <a href="https://chat.whatsapp.com/DHz4JB9D1FF1iREzSLNFUL" rel="noopener" target="_blank">Developer community</a></footer>
-<div class="dock">
-  <p id="msg" role="status">Your files stay on this device.</p>
-  <div class="pair">
-    <button id="preview">Preview</button>
-    <button id="make" class="primary">Create MP4</button>
+
+<dialog id="result">
+  <video id="video" controls playsinline></video>
+  <div class="row">
+    <a id="download" class="btn gold" download="SpeakUp.mp4">Download</a>
+    <button id="share">Share</button>
+    <button id="close">Close</button>
   </div>
-</div>
+</dialog>
 <script src="mp4.js"></script>
-<script src="media.js"></script>
-<script src="history.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
