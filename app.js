@@ -46,8 +46,24 @@ function timeline() {
   return at.map(v => last = Math.max(last, Math.min(v, total)));
 }
 
-function cover({ img, crop }, zoom = 1) {
-  const iw = img.videoWidth || img.width, ih = img.videoHeight || img.height;
+// A video that is seeking has no frame to give, so keep the last good one instead of flashing blank.
+function frameOf({ img, video }) {
+  if (!video) return img;
+  const c = video.hold || (video.hold = document.createElement('canvas'));
+  if (video.readyState >= 2 && !video.seeking && video.videoWidth) {
+    const k = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+    const w = Math.round(video.videoWidth * k), h = Math.round(video.videoHeight * k);
+    if (!video.held || c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    c.getContext('2d').drawImage(video, 0, 0, w, h);
+    video.held = true;
+  }
+  return video.held ? c : null;
+}
+
+function cover(item, zoom = 1) {
+  const img = frameOf(item), { crop } = item;
+  if (!img) return;
+  const iw = img.width, ih = img.height;
   const k = Math.max(cv.width / iw, cv.height / ih) * zoom;
   const w = iw * k, h = ih * k;
   const z = crop.z, x = (cv.width - w * z) * crop.x, y = (cv.height - h * z) * crop.y;
@@ -299,6 +315,22 @@ async function addSound(blob, name, saved = {}) {
   }
 }
 
+// Full-size camera photos are too slow to redraw 30 times a second.
+async function shrink(item) {
+  const { img } = item, k = 2048 / Math.max(img.naturalWidth, img.naturalHeight);
+  if (!(k < 1)) return;
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * k);
+  c.height = Math.round(img.naturalHeight * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const small = await new Promise(ok => c.toBlob(ok, 'image/webp', .92));
+  c.width = c.height = 0;
+  if (!small) return;
+  URL.revokeObjectURL(item.src);
+  item.src = img.src = URL.createObjectURL(small);
+  await img.decode();
+}
+
 async function addImage(blob, name, saved = {}) {
   let item;
   try {
@@ -309,6 +341,7 @@ async function addImage(blob, name, saved = {}) {
       img.src = src;
       item = { img, src };
       await img.decode();
+      await shrink(item);
     }
     images.push({ ...item, id: saved.id || newId(), blob, name, at: saved.at ?? null, fx: saved.fx || $('fx').value, crop: saved.crop || { z: 1, x: .5, y: .5 } });
   } catch {
@@ -401,13 +434,14 @@ async function run(save) {
     stream?.getTracks().forEach(t => t.stop());
     lock?.release().catch(() => {});
   };
-  me.end = cancelled => {
+  me.end = (cancelled, why) => {
+    if (me.done) return;
     me.done = true;
     cancelAnimationFrame(frame);
     nodes.forEach(n => { n.stop(); n.disconnect(); });
     const close = () => {
       reset();
-      if (cancelled) { say('Stopped.'); draw(); }
+      if (cancelled) { say(why || 'Stopped.'); draw(); }
       else if (save) finish(new Blob(parts, { type: 'video/mp4' }));
       else say('Preview finished.');
     };
@@ -428,6 +462,7 @@ async function run(save) {
       stream.addTrack(out.stream.getAudioTracks()[0]);
       rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 3e6, audioBitsPerSecond: 128000 });
       rec.ondataavailable = e => e.data.size && parts.push(e.data);
+      rec.onerror = () => me.end(true, 'Recording failed on this device. Close other apps and try again.');
       rec.start(1000);
       navigator.wakeLock?.request('screen').then(l => { if (me.done) l.release(); else lock = l; }).catch(() => {});
     }
@@ -442,10 +477,18 @@ async function run(save) {
       nodes.push(n);
     }
     say(save ? 'Creating your video. Keep this screen open.' : 'Playing preview.');
+    let drawn = 0, heard = -1, moved = 0;
     const tick = () => {
-      const t = Math.min(total, from + Math.max(0, ctx.currentTime - t0));
-      $('bar').value = t / total;
-      draw(t);
+      const t = Math.min(total, from + Math.max(0, ctx.currentTime - t0)), clockNow = performance.now();
+      // A call or another app can freeze the audio clock, which would hang the export for ever.
+      if (ctx.currentTime !== heard) { heard = ctx.currentTime; moved = clockNow; }
+      else if (clockNow - moved > 4000) return me.end(true, 'Stopped because the phone paused the sound. Please try again.');
+      // 30 frames a second, even on 90 or 120 Hz screens.
+      if (t >= total || clockNow - drawn > 29) {
+        drawn = clockNow;
+        $('bar').value = t / total;
+        draw(t);
+      }
       if (t >= total) me.end(false);
       else frame = requestAnimationFrame(tick);
     };
@@ -492,7 +535,7 @@ $('shape').onchange = e => {
   draw();
 };
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && job) job.end(true);
+  if (document.hidden && job) job.end(true, 'Stopped because SpeakUp left the screen. Keep it open until it finishes.');
 });
 
 let prompt_;

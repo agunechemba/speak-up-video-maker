@@ -133,7 +133,11 @@ function showFrame(item, t, at) {
   if (!v) return;
   const want = frameTime(item, t, at), off = Math.abs(v.currentTime - want);
   if (job && want < v.duration - .1) {
-    if (off > .3 && !v.seeking) v.currentTime = want;
+    // Seeking freezes the picture, so only jump for big gaps. Small ones are closed by playing faster or slower.
+    let rate = 1;
+    if (off > 1) { if (!v.seeking) v.currentTime = want + .25; }
+    else if (off > .1) rate = Math.round(Math.max(.75, Math.min(1.25, 1 + want - v.currentTime)) * 20) / 20;
+    if (v.playbackRate !== rate) v.playbackRate = rate;
     if (v.paused) v.play().catch(() => {});
   } else {
     v.pause();

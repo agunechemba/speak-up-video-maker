@@ -1,4 +1,4 @@
-const CACHE = 'speakup-v8';
+const CACHE = 'speakup-v9';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'mp4.js', 'media.js', 'history.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()
