@@ -407,8 +407,15 @@ async function run(save) {
   }
 }
 
-function finish(blob) {
+async function finish(blob) {
   if (!blob.size) return say('The video came out empty. Please try again.');
+  say('Finishing your video…');
+  let note = 'SpeakUp.mp4 is ready.';
+  try { blob = defragment(await blob.arrayBuffer()); }
+  catch (error) {
+    console.error(error);
+    note = 'Video saved, but some apps may show the wrong length.';
+  }
   URL.revokeObjectURL(url);
   url = URL.createObjectURL(blob);
   file = new File([blob], 'SpeakUp.mp4', { type: 'video/mp4' });
@@ -416,7 +423,7 @@ function finish(blob) {
   $('share').hidden = !navigator.canShare?.({ files: [file] });
   $('result').hidden = false;
   $('result').scrollIntoView({ behavior: 'smooth' });
-  say('SpeakUp.mp4 is ready.');
+  say(note);
 }
 
 $('preview').onclick = () => run(false);
