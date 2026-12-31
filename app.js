@@ -4,29 +4,8 @@ const cv = $('screen'), g = cv.getContext('2d');
 const MAX = 600, BARS = 48;
 const TYPES = ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1.4D401F,mp4a.40.2', 'video/mp4'];
 const images = [], clips = [];
-let pending = 0, ready = false, saving = Promise.resolve(), dbp;
+let pending = 0, ready = false;
 
-const db = () => dbp || (dbp = new Promise((ok, no) => {
-  const r = indexedDB.open('speakup', 1);
-  r.onupgradeneeded = () => r.result.createObjectStore('project');
-  r.onsuccess = () => ok(r.result);
-  r.onerror = () => no(r.error);
-}));
-const store = async (mode, action) => {
-  const d = await db();
-  return new Promise((ok, no) => {
-    const tx = d.transaction('project', mode), r = action(tx.objectStore('project'));
-    tx.oncomplete = () => ok(r.result);
-    tx.onabort = tx.onerror = () => no(tx.error);
-  });
-};
-function saveProject() {
-  if (!ready) return;
-  const strip = list => list.map(({ blob, name, start, end, pos, at, fx, crop }) => ({ blob, name, start, end, pos, at, fx, crop }));
-  const data = { images: strip(images), sounds: strip(clips) };
-  saving = saving.then(() => store('readwrite', s => s.put(data, 'current')))
-    .catch(() => say('Could not save on this device. Storage may be full or blocked.'));
-}
 function saveSettings() {
   try {
     localStorage.setItem('speakup', JSON.stringify({ title: $('title').value, shape: $('shape').value, color: $('color').value, fx: $('fx').value, dur: $('dur').value }));
@@ -55,15 +34,19 @@ function timeline() {
     let j = i;
     while (j < at.length && at[j] == null) j++;
     const from = at[i - 1], to = Math.max(from, j < at.length ? Math.min(at[j], total) : total);
-    for (let k = i; k < j; k++) at[k] = from + (to - from) * (k - i + 1) / (j - i + 1);
+    const prev = images[i - 1];
+    // Pictures that follow a video wait until it has finished.
+    const begin = prev.video && prev.len ? Math.min(to, from + prev.len) : from, first = prev.video ? 0 : 1;
+    for (let k = i; k < j; k++) at[k] = begin + (to - begin) * (k - i + first) / (j - i + first);
   }
   let last = 0;
   return at.map(v => last = Math.max(last, Math.min(v, total)));
 }
 
 function cover({ img, crop }, zoom = 1) {
-  const k = Math.max(cv.width / img.width, cv.height / img.height) * zoom;
-  const w = img.width * k, h = img.height * k;
+  const iw = img.videoWidth || img.width, ih = img.videoHeight || img.height;
+  const k = Math.max(cv.width / iw, cv.height / ih) * zoom;
+  const w = iw * k, h = ih * k;
   const z = crop.z, x = (cv.width - w * z) * crop.x, y = (cv.height - h * z) * crop.y;
   g.drawImage(img, x, y, w * z, h * z);
 }
@@ -74,6 +57,7 @@ function picture(t) {
   let i = 0;
   while (total && i + 1 < at.length && at[i + 1] <= t) i++;
   const item = images[i], { fx } = item;
+  showFrame(item, t, at[i]);
   const span = Math.min(+$('dur').value || .6, (at[i + 1] ?? total) - at[i]);
   // Transitions only animate during playback, so a paused frame shows the whole picture.
   const k = job && i && fx !== 'cut' && span > 0 ? Math.min(1, (t - at[i]) / span) : 1;
@@ -146,6 +130,7 @@ function playhead(t) {
 // Positions every block without rebuilding it, so a drag is not interrupted.
 function layout() {
   measure();
+  syncVideos();
   const at = timeline(), ends = [];
   const place = (item, left, width, top) => Object.assign(item.el.style, { left: left * px + 'px', width: Math.max(24, width * px) + 'px', top: top + 'px' });
   images.forEach((x, i) => total ? place(x, at[i], (at[i + 1] ?? total) - at[i], 0) : place(x, i * 3, 3, 0));
@@ -184,12 +169,14 @@ function select(item) {
 const pin = () => timeline().forEach((t, i) => images[i].at = t);
 
 function drag(e, item, edge) {
+  // Dragging a video moves its sound, and the picture follows.
+  if (item.video && soundsOf(item).length) { item = soundsOf(item)[0]; edge = ''; }
   const isImg = images.includes(item);
   if (isImg && !total) return say('Add a sound first, then drag pictures to their time.');
   if (isImg) pin();
   const x0 = e.clientX, was = { ...item };
   let next = isImg && images[images.indexOf(item) + 1];
-  if (isImg && edge === 'r' && !next) return;
+  if (isImg && edge === 'r' && (!next || next.video)) return;
   const nextAt = next?.at;
   const move = ev => {
     let d = (ev.clientX - x0) / px;
@@ -241,7 +228,7 @@ function block(item, label) {
 }
 
 function refresh() {
-  $('pics').replaceChildren(...images.map(x => block(x, '')));
+  $('pics').replaceChildren(...images.map(x => block(x, x.video ? x.name : '')));
   $('sounds').replaceChildren(...clips.map(c => block(c, c.name)));
   select(picked());
   update();
@@ -260,6 +247,11 @@ $('del').onclick = () => {
   if (i < 0) return;
   const [gone] = list.splice(i, 1);
   if (gone.src) URL.revokeObjectURL(gone.src);
+  if (gone.video) {
+    gone.video.pause();
+    URL.revokeObjectURL(gone.url);
+    for (let k = clips.length; k--;) if (clips[k].id === gone.id) clips.splice(k, 1);
+  }
   if (images[0]?.at) images[0].at = 0;
   sel = null;
   refresh();
@@ -278,11 +270,21 @@ $('ruler').onclick = e => { if (total) { $('bar').value = (e.clientX - $('ruler'
 async function addSound(blob, name, saved = {}) {
   busy(1);
   try {
-    const buffer = await audio().decodeAudioData(await blob.arrayBuffer());
+    const id = saved.id || newId();
+    if (!saved.id) blob = await copyOf(blob);
+    let buffer = buffers.get(id);
+    if (!buffer) {
+      try { buffer = await audio().decodeAudioData(await blob.arrayBuffer()); }
+      catch (error) {
+        if (!images.some(x => x.video && x.id === id)) throw error;
+        buffer = silence(saved.end);
+      }
+      buffers.set(id, buffer);
+    }
     measure();
     const pos = saved.pos ?? total, start = saved.start || 0, end = Math.min(saved.end ?? buffer.duration, buffer.duration);
     if (pos + end - start > MAX + .01) return say('Sounds can total 10 minutes at most. Skipped ' + name);
-    clips.push({ buffer, blob, name, start, end, pos });
+    clips.push({ id, buffer, blob, name, start, end, pos });
     refresh();
     say(`Added ${name}. Total ${clock(total)}.`);
   } catch {
@@ -293,10 +295,21 @@ async function addSound(blob, name, saved = {}) {
 }
 
 async function addImage(blob, name, saved = {}) {
-  const src = URL.createObjectURL(blob), img = new Image();
-  img.src = src;
-  try { await img.decode(); images.push({ img, src, blob, name, at: saved.at ?? null, fx: saved.fx || $('fx').value, crop: saved.crop || { z: 1, x: .5, y: .5 } }); }
-  catch { URL.revokeObjectURL(src); say('Could not open ' + name); }
+  let item;
+  try {
+    if (!saved.id) blob = await copyOf(blob);
+    if (saved.video) item = await loadVideo(blob);
+    else {
+      const src = URL.createObjectURL(blob), img = new Image();
+      img.src = src;
+      item = { img, src };
+      await img.decode();
+    }
+    images.push({ ...item, id: saved.id || newId(), blob, name, at: saved.at ?? null, fx: saved.fx || $('fx').value, crop: saved.crop || { z: 1, x: .5, y: .5 } });
+  } catch {
+    if (item) URL.revokeObjectURL(item.src);
+    say('Could not open ' + name);
+  }
 }
 
 $('imgIn').onchange = async e => {
@@ -308,6 +321,13 @@ $('imgIn').onchange = async e => {
   refresh();
 };
 
+$('vidIn').onchange = async e => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  busy(1);
+  for (const f of files) await addVideo(f);
+  busy(-1);
+};
 $('sndIn').onchange = async e => {
   const files = [...e.target.files];
   e.target.value = '';
@@ -368,6 +388,7 @@ async function run(save) {
   let stream, rec, frame, lock;
   const reset = () => {
     job = null;
+    pauseVideos();
     $('bar').disabled = false;
     button.textContent = label;
     other.disabled = false;
@@ -392,6 +413,7 @@ async function run(save) {
   try {
     const ctx = audio();
     await ctx.resume();
+    await cueVideos(from);
     if (me.done) return;
     let out = ctx.destination;
     if (save) {
@@ -484,7 +506,9 @@ $('clear').onclick = () => {
   clearTimeout(armed);
   armed = 0;
   btn.textContent = 'Clear project';
-  [...images, ...clips].forEach(x => x.src && URL.revokeObjectURL(x.src));
+  pauseVideos();
+  images.forEach(x => { URL.revokeObjectURL(x.src); if (x.url) URL.revokeObjectURL(x.url); });
+  buffers.clear();
   images.length = clips.length = takes = 0;
   $('title').value = '';
   $('bar').value = 0;
@@ -510,8 +534,15 @@ async function restore() {
   $('editor').inert = true;
   try {
     const data = await store('readonly', s => s.get('current'));
-    for (const x of data?.images || []) await addImage(x.blob, x.name, x);
-    for (const x of data?.sounds || []) await addSound(x.blob, x.name, x);
+    // Projects saved by the old version keep the file inside the record.
+    const load = async (x, add) => {
+      const blob = x.blob || await store('readonly', s => s.get('media:' + x.id));
+      if (!blob) return;
+      if (x.id) stored.add(x.id);
+      await add(blob, x.name, x);
+    };
+    for (const x of data?.images || []) await load(x, addImage);
+    for (const x of data?.sounds || []) await load(x, addSound);
     takes = Math.max(0, ...clips.map(c => +(/^Recording (\d+)$/.exec(c.name)?.[1] || 0)));
     refresh();
     if (images.length || clips.length) say('Your last project is back.');
