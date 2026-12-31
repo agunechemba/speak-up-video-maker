@@ -60,3 +60,16 @@ a{color:inherit}
   canvas{max-height:60vh}
   #result{grid-column:1/-1}
 }
+#scroll{overflow-x:auto;margin-top:8px;padding-bottom:8px}
+#track{position:relative;min-width:100%}
+#ruler{height:32px;font-size:.75rem;line-height:32px;white-space:nowrap;border-bottom:1px solid var(--line);cursor:pointer}
+#pics,#sounds{position:relative;height:56px;margin-top:6px}
+.block{position:absolute;height:48px;overflow:hidden;white-space:nowrap;font-size:.75rem;padding:4px 18px;border:2px solid var(--line);border-radius:8px;background:var(--field) left/auto 100%;cursor:grab;user-select:none;-webkit-user-select:none}
+.block.sel{border-color:var(--gold);touch-action:none;z-index:1}
+.block i{display:none;position:absolute;top:0;bottom:0;width:14px;background:#fff;cursor:ew-resize}
+.block.sel i{display:block}
+#pics .block i.l{display:none}
+.block .l{left:0}.block .r{right:0}
+#head{position:absolute;top:0;bottom:0;width:2px;background:var(--red);pointer-events:none;z-index:2}
+#cropBox label{display:block;margin-top:8px;font-size:.85rem}
+#cropBox input,#cropBox select{display:block;width:100%}

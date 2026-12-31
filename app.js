@@ -22,7 +22,7 @@ const store = async (mode, action) => {
 };
 function saveProject() {
   if (!ready) return;
-  const strip = list => list.map(({ blob, name, start, end, at, fx }) => ({ blob, name, start, end, at, fx }));
+  const strip = list => list.map(({ blob, name, start, end, pos, at, fx, crop }) => ({ blob, name, start, end, pos, at, fx, crop }));
   const data = { images: strip(images), sounds: strip(clips) };
   saving = saving.then(() => store('readwrite', s => s.put(data, 'current')))
     .catch(() => say('Could not save on this device. Storage may be full or blocked.'));
@@ -61,10 +61,11 @@ function timeline() {
   return at.map(v => last = Math.max(last, Math.min(v, total)));
 }
 
-function cover(img, zoom = 1) {
+function cover({ img, crop }, zoom = 1) {
   const k = Math.max(cv.width / img.width, cv.height / img.height) * zoom;
   const w = img.width * k, h = img.height * k;
-  g.drawImage(img, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
+  const z = crop.z, x = (cv.width - w * z) * crop.x, y = (cv.height - h * z) * crop.y;
+  g.drawImage(img, x, y, w * z, h * z);
 }
 
 function picture(t) {
@@ -72,12 +73,12 @@ function picture(t) {
   const at = timeline();
   let i = 0;
   while (total && i + 1 < at.length && at[i + 1] <= t) i++;
-  const { img, fx } = images[i];
+  const item = images[i], { fx } = item;
   const span = Math.min(+$('dur').value || .6, (at[i + 1] ?? total) - at[i]);
   // Transitions only animate during playback, so a paused frame shows the whole picture.
   const k = job && i && fx !== 'cut' && span > 0 ? Math.min(1, (t - at[i]) / span) : 1;
-  if (k >= 1) return cover(img);
-  const W = cv.width, H = cv.height, old = images[i - 1].img;
+  if (k >= 1) return cover(item);
+  const W = cv.width, H = cv.height, old = images[i - 1];
   cover(old);
   g.save();
   if (fx === 'fade') g.globalAlpha = k;
@@ -89,7 +90,7 @@ function picture(t) {
     g.rect(0, 0, fx === 'wipe' ? W * k : W, H);
     g.clip();
   }
-  cover(img, fx === 'zoom' ? 1.4 - .4 * k : 1);
+  cover(item, fx === 'zoom' ? 1.4 - .4 * k : 1);
   g.restore();
 }
 
@@ -98,6 +99,7 @@ function draw(t = now()) {
   g.fillStyle = '#2a2147';
   g.fillRect(0, 0, W, H);
   picture(t);
+  playhead(t);
   $('pos').textContent = `${secs(t)} / ${secs(total)}`;
   const shade = g.createLinearGradient(0, H * .5, 0, H);
   shade.addColorStop(0, 'transparent');
@@ -117,144 +119,170 @@ function draw(t = now()) {
 
 // One loudest sample per bar, measured across all clips in order.
 function measure() {
-  total = clips.reduce((sum, c) => sum + len(c), 0);
+  total = clips.reduce((m, c) => Math.max(m, c.pos + len(c)), 0);
   peaks = new Array(BARS).fill(0);
-  let at = 0;
   for (const c of clips) {
     const data = c.buffer.getChannelData(0), rate = c.buffer.sampleRate;
     const first = Math.floor(c.start * rate), last = Math.min(data.length, Math.floor(c.end * rate));
     for (let i = first; i < last; i += 64) {
-      const bar = Math.min(BARS - 1, Math.floor((at + i / rate - c.start) / total * BARS));
+      const bar = Math.min(BARS - 1, Math.floor((c.pos + i / rate - c.start) / total * BARS));
       peaks[bar] = Math.max(peaks[bar], Math.abs(data[i]));
     }
-    at += len(c);
   }
   const top = Math.max(.01, ...peaks);
   peaks = peaks.map(v => v / top);
 }
 
-function tools(list, i) {
-  const box = document.createElement('div');
-  box.className = 'tools';
-  const add = (text, label, action, off) => {
-    const b = document.createElement('button');
-    b.textContent = text;
-    b.setAttribute('aria-label', label);
-    b.disabled = off;
-    b.onclick = () => {
-      const slots = images.map(x => x.at); // times stay in their slots when pictures move
-      action();
-      if (list === images && text === '↑') images.forEach((x, k) => x.at = slots[k]);
-      refresh();
-    };
-    box.append(b);
-  };
-  add('↑', 'Move earlier', () => list.splice(i - 1, 0, ...list.splice(i, 1)), i === 0);
-  add('×', 'Remove', () => {
-    const [gone] = list.splice(i, 1);
-    if (gone.src) URL.revokeObjectURL(gone.src);
-  });
-  return box;
+let px = 40, sel = null;
+const round = v => Math.round(v * 100) / 100;
+const picked = () => images.includes(sel) || clips.includes(sel) ? sel : null;
+
+function playhead(t) {
+  const x = t * px, box = $('scroll');
+  $('head').style.left = x + 'px';
+  if (job && (x < box.scrollLeft || x > box.scrollLeft + box.clientWidth - 20)) box.scrollLeft = x - 20;
 }
 
-function field(text, value, onchange) {
-  const label = document.createElement('label'), input = document.createElement('input');
-  Object.assign(input, { type: 'number', min: 0, step: .1, value, inputMode: 'decimal' });
-  input.onchange = () => onchange(input);
-  label.append(text, input);
-  return label;
-}
-
-function button(text, action) {
-  const b = document.createElement('button');
-  b.textContent = text;
-  b.onclick = action;
-  return b;
-}
-
-let sample;
-const hush = () => { sample?.stop(); sample = null; };
-
-async function listen(c) {
-  hush();
-  await audio().resume();
-  sample = audio().createBufferSource();
-  sample.buffer = c.buffer;
-  sample.connect(audio().destination);
-  sample.start(0, c.start, len(c));
-}
-
-// Redraw and save without rebuilding the lists, so the field being tapped keeps focus.
-function update() {
+// Positions every block without rebuilding it, so a drag is not interrupted.
+function layout() {
   measure();
-  const at = timeline();
-  $('imgList').querySelectorAll('input').forEach((input, i) => input.placeholder = secs(at[i]));
-  $('sndList').querySelectorAll('.name').forEach((el, i) => el.textContent = `${i + 1}. ${clips[i].name} (${clock(len(clips[i]))})`);
+  const at = timeline(), ends = [];
+  const place = (item, left, width, top) => Object.assign(item.el.style, { left: left * px + 'px', width: Math.max(24, width * px) + 'px', top: top + 'px' });
+  images.forEach((x, i) => total ? place(x, at[i], (at[i + 1] ?? total) - at[i], 0) : place(x, i * 3, 3, 0));
+  [...clips].sort((a, b) => a.pos - b.pos).forEach(c => {
+    let lane = ends.findIndex(e => e <= c.pos + .001);
+    if (lane < 0) lane = ends.length;
+    ends[lane] = c.pos + len(c);
+    place(c, c.pos, len(c), lane * 52);
+  });
+  $('sounds').style.height = Math.max(1, ends.length) * 52 + 'px';
+  $('track').style.width = Math.max(total, images.length * (total ? 0 : 3)) * px + 40 + 'px';
+  [...images, ...clips].forEach(x => x.el.classList.toggle('sel', x === sel));
+}
+
+function update() {
+  layout();
   $('result').hidden = true;
   draw();
   saveProject();
 }
 
-function setStart(i, value) {
-  const before = images.slice(0, i).reduce((m, x) => Math.max(m, x.at || 0), 0);
-  const after = images.slice(i + 1).reduce((m, x) => x.at == null ? m : Math.min(m, x.at), total || MAX);
-  images[i].at = value === '' ? null : Math.round(Math.max(before, Math.min(+value, after)) * 10) / 10;
-  $('imgList').querySelectorAll('input')[i].value = images[i].at ?? '';
-  update();
+function select(item) {
+  sel = item;
+  const isImg = images.includes(item), isSnd = clips.includes(item);
+  $('tools').hidden = !item;
+  $('split').hidden = !isSnd;
+  $('cropBox').hidden = !isImg;
+  if (isImg) {
+    $('cz').value = item.crop.z; $('cx').value = item.crop.x; $('cy').value = item.crop.y;
+    $('itemFx').value = item.fx;
+  }
+  layout();
+}
+
+// Fix every picture's time before editing one of them.
+const pin = () => timeline().forEach((t, i) => images[i].at = t);
+
+function drag(e, item, edge) {
+  const isImg = images.includes(item);
+  if (isImg && !total) return say('Add a sound first, then drag pictures to their time.');
+  if (isImg) pin();
+  const x0 = e.clientX, was = { ...item };
+  let next = isImg && images[images.indexOf(item) + 1];
+  if (isImg && edge === 'r' && !next) return;
+  const nextAt = next?.at;
+  const move = ev => {
+    let d = (ev.clientX - x0) / px;
+    const clamp = (v, lo, hi) => round(Math.max(lo, Math.min(v, hi)));
+    if (isImg) {
+      if (edge === 'r') next.at = clamp(nextAt + d, item.at + .1, images[images.indexOf(next) + 1]?.at ?? total);
+      else {
+        item.at = clamp(was.at + d, 0, total - .1);
+        images.sort((a, b) => a.at - b.at);
+      }
+    } else if (edge === 'l') {
+      d = clamp(d, -Math.min(was.start, was.pos), len(was) - .1);
+      item.start = was.start + d; item.pos = was.pos + d;
+    } else if (edge === 'r') item.end = clamp(was.end + d, was.start + .1, Math.min(item.buffer.duration, was.start + MAX - was.pos));
+    else item.pos = clamp(was.pos + d, 0, MAX - len(was));
+    layout(); draw();
+  };
+  const stop = () => {
+    removeEventListener('pointermove', move);
+    removeEventListener('pointerup', stop);
+    removeEventListener('pointercancel', stop);
+    if (isImg) images[0].at = 0;
+    update();
+  };
+  addEventListener('pointermove', move);
+  addEventListener('pointerup', stop);
+  addEventListener('pointercancel', stop);
+}
+
+function block(item, label) {
+  const el = document.createElement('div');
+  el.className = 'block';
+  el.textContent = label;
+  if (item.src) el.style.backgroundImage = `url("${item.src}")`;
+  for (const side of ['l', 'r']) {
+    const h = document.createElement('i');
+    h.className = side;
+    el.append(h);
+  }
+  // Touch: tap to select, then drag. This leaves swiping free for scrolling.
+  el.onpointerdown = e => {
+    if (e.pointerType !== 'mouse' && sel !== item) return;
+    e.preventDefault();
+    select(item);
+    drag(e, item, e.target.tagName === 'I' ? e.target.className : '');
+  };
+  el.onclick = () => select(item);
+  return item.el = el;
 }
 
 function refresh() {
-  hush();
-  $('imgList').replaceChildren(...images.map((item, i) => {
-    const li = document.createElement('li'), img = new Image();
-    img.src = item.src;
-    img.alt = item.name;
-    const start = field('Starts at (s)', i ? item.at ?? '' : 0, input => setStart(i, input.value));
-    const here = button('Start here', () => setStart(i, now()));
-    start.querySelector('input').disabled = here.disabled = !i;
-    const select = $('fx').cloneNode(true);
-    select.removeAttribute('id');
-    select.setAttribute('aria-label', 'Transition into this picture');
-    select.value = item.fx;
-    select.disabled = !i;
-    select.onchange = () => { item.fx = select.value; update(); };
-    li.append(img, start, here, select, tools(images, i));
-    return li;
-  }));
-  $('sndList').replaceChildren(...clips.map((c, i) => {
-    const li = document.createElement('li'), name = document.createElement('span');
-    name.className = 'name';
-    const set = (key, input) => {
-      const others = clips.reduce((sum, x) => sum + (x === c ? 0 : len(x)), 0);
-      let v = Math.max(0, Math.min(+input.value || 0, c.buffer.duration));
-      if (key === 'start') v = Math.max(Math.min(v, c.end - .1), c.end - (MAX - others), 0);
-      else v = Math.min(Math.max(v, c.start + .1), c.start + MAX - others, c.buffer.duration);
-      c[key] = v;
-      input.value = +v.toFixed(2);
-      hush();
-      update();
-    };
-    const trim = document.createElement('div');
-    trim.className = 'trim';
-    trim.append(
-      field('Cut from (s)', +c.start.toFixed(2), input => set('start', input)),
-      field('Cut to (s)', +c.end.toFixed(2), input => set('end', input)),
-      button('Listen', () => listen(c)),
-      button('Stop', hush));
-    li.append(name, tools(clips, i), trim);
-    return li;
-  }));
+  $('pics').replaceChildren(...images.map(x => block(x, '')));
+  $('sounds').replaceChildren(...clips.map(c => block(c, c.name)));
+  select(picked());
   update();
 }
+
+$('split').onclick = () => {
+  const c = picked(), t = now();
+  if (!c || t <= c.pos + .1 || t >= c.pos + len(c) - .1) return say('Move the slider inside the selected sound, then split.');
+  const cutAt = c.start + t - c.pos;
+  clips.push({ ...c, start: cutAt, pos: t });
+  c.end = cutAt;
+  refresh();
+};
+$('del').onclick = () => {
+  const list = images.includes(sel) ? images : clips, i = list.indexOf(sel);
+  if (i < 0) return;
+  const [gone] = list.splice(i, 1);
+  if (gone.src) URL.revokeObjectURL(gone.src);
+  if (images[0]?.at) images[0].at = 0;
+  sel = null;
+  refresh();
+};
+$('cz').oninput = $('cx').oninput = $('cy').oninput = () => {
+  if (!images.includes(sel)) return;
+  sel.crop = { z: +$('cz').value, x: +$('cx').value, y: +$('cy').value };
+  draw(total ? Math.min(total, timeline()[images.indexOf(sel)] + .001) : 0);
+};
+$('cz').onchange = $('cx').onchange = $('cy').onchange = () => { $('result').hidden = true; saveProject(); };
+$('itemFx').onchange = () => { sel.fx = $('itemFx').value; update(); };
+$('zin').onclick = () => { px = Math.min(160, px * 2); layout(); draw(); };
+$('zout').onclick = () => { px = Math.max(5, px / 2); layout(); draw(); };
+$('ruler').onclick = e => { if (total) { $('bar').value = (e.clientX - $('ruler').getBoundingClientRect().left) / px / total; draw(); } };
 
 async function addSound(blob, name, saved = {}) {
   busy(1);
   try {
     const buffer = await audio().decodeAudioData(await blob.arrayBuffer());
     measure();
-    const start = saved.start || 0, end = Math.min(saved.end ?? buffer.duration, buffer.duration);
-    if (total + end - start > MAX + .01) return say('Sounds can total 10 minutes at most. Skipped ' + name);
-    clips.push({ buffer, blob, name, start, end });
+    const pos = saved.pos ?? total, start = saved.start || 0, end = Math.min(saved.end ?? buffer.duration, buffer.duration);
+    if (pos + end - start > MAX + .01) return say('Sounds can total 10 minutes at most. Skipped ' + name);
+    clips.push({ buffer, blob, name, start, end, pos });
     refresh();
     say(`Added ${name}. Total ${clock(total)}.`);
   } catch {
@@ -267,7 +295,7 @@ async function addSound(blob, name, saved = {}) {
 async function addImage(blob, name, saved = {}) {
   const src = URL.createObjectURL(blob), img = new Image();
   img.src = src;
-  try { await img.decode(); images.push({ img, src, blob, name, at: saved.at ?? null, fx: saved.fx || $('fx').value }); }
+  try { await img.decode(); images.push({ img, src, blob, name, at: saved.at ?? null, fx: saved.fx || $('fx').value, crop: saved.crop || { z: 1, x: .5, y: .5 } }); }
   catch { URL.revokeObjectURL(src); say('Could not open ' + name); }
 }
 
@@ -322,7 +350,6 @@ $('rec').onclick = async () => {
 
 async function run(save) {
   if (job) return job.end(true);
-  hush();
   if (!clips.length) return say('Add a sound or record one first.');
   const type = save && window.MediaRecorder && TYPES.find(t => MediaRecorder.isTypeSupported(t));
   if (save && (!type || !cv.captureStream)) return say('This browser cannot make MP4. Use an up-to-date Chrome, Edge or Safari.');
@@ -378,16 +405,13 @@ async function run(save) {
       navigator.wakeLock?.request('screen').then(l => { if (me.done) l.release(); else lock = l; }).catch(() => {});
     }
     const t0 = ctx.currentTime + .05;
-    let at = t0;
-    let skip = from;
     for (const c of clips) {
-      if (skip >= len(c)) { skip -= len(c); continue; }
+      const skip = Math.max(0, from - c.pos);
+      if (skip >= len(c)) continue;
       const n = ctx.createBufferSource();
       n.buffer = c.buffer;
       n.connect(out);
-      n.start(at, c.start + skip, len(c) - skip);
-      at += len(c) - skip;
-      skip = 0;
+      n.start(t0 + Math.max(0, c.pos - from), c.start + skip, len(c) - skip);
       nodes.push(n);
     }
     say(save ? 'Creating your video. Keep this screen open.' : 'Playing preview.');

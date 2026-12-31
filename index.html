@@ -23,8 +23,6 @@
     <section>
       <h2>Pictures</h2>
       <label class="add">Add pictures<input id="imgIn" type="file" accept="image/*" multiple></label>
-      <p class="hint">Preview or drag the slider to the right moment, then tap “Start here” on a picture. Leave a time blank to space it evenly.</p>
-      <ul id="imgList" class="thumbs"></ul>
     </section>
     <section>
       <h2>Sounds</h2>
@@ -32,7 +30,25 @@
         <label class="add">Add sounds<input id="sndIn" type="file" accept="audio/*" multiple></label>
         <button id="rec" class="add">Record</button>
       </div>
-      <ol id="sndList"></ol>
+    </section>
+    <section>
+      <h2>Timeline</h2>
+      <div class="pair"><button id="zout">Zoom out</button><button id="zin">Zoom in</button></div>
+      <div id="scroll"><div id="track"><div id="ruler">Tap here to move the playhead</div><div id="pics"></div><div id="sounds"></div><div id="head"></div></div></div>
+      <p class="hint">Tap an item, then drag it. Drag its white edges to trim.</p>
+      <div id="tools" hidden>
+        <div class="pair"><button id="split">Split at playhead</button><button id="del">Delete</button></div>
+        <div id="cropBox">
+          <label>Crop zoom<input id="cz" type="range" min="1" max="4" step="0.01"></label>
+          <label>Left / right<input id="cx" type="range" min="0" max="1" step="0.01"></label>
+          <label>Up / down<input id="cy" type="range" min="0" max="1" step="0.01"></label>
+          <label>Transition in<select id="itemFx">
+        <option value="fade">Fade</option><option value="cut">None (cut)</option>
+        <option value="left">Slide left</option><option value="up">Slide up</option>
+        <option value="zoom">Zoom in</option><option value="wipe">Wipe</option>
+      </select></label>
+        </div>
+      </div>
     </section>
     <section class="settings">
       <label>Title<input id="title" maxlength="40" placeholder="Optional"></label>
