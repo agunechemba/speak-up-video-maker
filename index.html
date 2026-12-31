@@ -38,10 +38,11 @@
     <section>
       <h2>Timeline</h2>
       <div class="pair"><button id="zout">Zoom out</button><button id="zin">Zoom in</button></div>
+      <div class="pair history"><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button></div>
       <div id="scroll"><div id="track"><div id="ruler">Tap here to move the playhead</div><div id="pics"></div><div id="sounds"></div><div id="head"></div></div></div>
       <p class="hint">Tap an item, then drag it. Drag its white edges to trim.</p>
       <div id="tools" hidden>
-        <div class="pair"><button id="split">Split at playhead</button><button id="del">Delete</button></div>
+        <div class="pair"><button id="split">Split at playhead</button><button id="join">Join</button><button id="del">Delete</button></div>
         <div id="cropBox">
           <label>Crop zoom<input id="cz" type="range" min="1" max="4" step="0.01"></label>
           <label>Left / right<input id="cx" type="range" min="0" max="1" step="0.01"></label>
@@ -92,6 +93,7 @@
 </div>
 <script src="mp4.js"></script>
 <script src="media.js"></script>
+<script src="history.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -73,3 +73,6 @@ a{color:inherit}
 #head{position:absolute;top:0;bottom:0;width:2px;background:var(--red);pointer-events:none;z-index:2}
 #cropBox label{display:block;margin-top:8px;font-size:.85rem}
 #cropBox input,#cropBox select{display:block;width:100%}
+#head::before{content:attr(data-time);position:absolute;top:4px;left:0;padding:3px 6px;border-radius:0 8px 8px 0;background:var(--red);color:var(--bg);font-size:.75rem;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums}
+#ruler{text-indent:72px}
+.history{margin-top:8px}

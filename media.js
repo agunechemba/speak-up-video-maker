@@ -22,6 +22,7 @@ const store = async (mode, action) => {
 
 // Each file is written once. Later edits only rewrite the small project record.
 function saveProject() {
+  record();
   if (!ready) return;
   const strip = list => list.map(({ id, name, start, end, pos, at, fx, crop, video }) => ({ id, name, start, end, pos, at, fx, crop, video: !!video }));
   const data = { images: strip(images), sounds: strip(clips) };

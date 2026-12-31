@@ -7,12 +7,14 @@ const images = [], clips = [];
 let pending = 0, ready = false;
 
 function saveSettings() {
+  record();
   try {
     localStorage.setItem('speakup', JSON.stringify({ title: $('title').value, shape: $('shape').value, color: $('color').value, fx: $('fx').value, dur: $('dur').value }));
   } catch {}
 }
 function sync() {
   $('preview').disabled = $('make').disabled = $('clear').disabled = pending > 0 || !!recorder;
+  $('undo').inert = $('redo').inert = pending > 0 || !!recorder;
 }
 const busy = n => { pending += n; sync(); };
 
@@ -24,6 +26,7 @@ const clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStar
 
 const len = c => c.end - c.start;
 const secs = s => s.toFixed(1) + 's';
+const stamp = s => { const t = Math.round(s * 10); return clock(t / 10) + '.' + t % 10; };
 const now = () => $('bar').value * total;
 
 // When each picture starts: typed times are kept, blank ones are spaced evenly between them.
@@ -124,6 +127,7 @@ const picked = () => images.includes(sel) || clips.includes(sel) ? sel : null;
 function playhead(t) {
   const x = t * px, box = $('scroll');
   $('head').style.left = x + 'px';
+  $('head').dataset.time = stamp(t);
   if (job && (x < box.scrollLeft || x > box.scrollLeft + box.clientWidth - 20)) box.scrollLeft = x - 20;
 }
 
@@ -141,7 +145,7 @@ function layout() {
     place(c, c.pos, len(c), lane * 52);
   });
   $('sounds').style.height = Math.max(1, ends.length) * 52 + 'px';
-  $('track').style.width = Math.max(total, images.length * (total ? 0 : 3)) * px + 40 + 'px';
+  $('track').style.width = Math.max(total, images.length * (total ? 0 : 3)) * px + 64 + 'px';
   [...images, ...clips].forEach(x => x.el.classList.toggle('sel', x === sel));
 }
 
@@ -156,7 +160,7 @@ function select(item) {
   sel = item;
   const isImg = images.includes(item), isSnd = clips.includes(item);
   $('tools').hidden = !item;
-  $('split').hidden = !isSnd;
+  $('split').hidden = $('join').hidden = !isSnd;
   $('cropBox').hidden = !isImg;
   if (isImg) {
     $('cz').value = item.crop.z; $('cx').value = item.crop.x; $('cy').value = item.crop.y;
@@ -246,10 +250,8 @@ $('del').onclick = () => {
   const list = images.includes(sel) ? images : clips, i = list.indexOf(sel);
   if (i < 0) return;
   const [gone] = list.splice(i, 1);
-  if (gone.src) URL.revokeObjectURL(gone.src);
   if (gone.video) {
     gone.video.pause();
-    URL.revokeObjectURL(gone.url);
     for (let k = clips.length; k--;) if (clips[k].id === gone.id) clips.splice(k, 1);
   }
   if (images[0]?.at) images[0].at = 0;
@@ -263,6 +265,9 @@ $('cz').oninput = $('cx').oninput = $('cy').oninput = () => {
 };
 $('cz').onchange = $('cx').onchange = $('cy').onchange = () => { $('result').hidden = true; saveProject(); };
 $('itemFx').onchange = () => { sel.fx = $('itemFx').value; update(); };
+$('undo').onclick = () => travel(-1);
+$('redo').onclick = () => travel(1);
+$('join').onclick = join;
 $('zin').onclick = () => { px = Math.min(160, px * 2); layout(); draw(); };
 $('zout').onclick = () => { px = Math.max(5, px / 2); layout(); draw(); };
 $('ruler').onclick = e => { if (total) { $('bar').value = (e.clientX - $('ruler').getBoundingClientRect().left) / px / total; draw(); } };
@@ -507,7 +512,6 @@ $('clear').onclick = () => {
   armed = 0;
   btn.textContent = 'Clear project';
   pauseVideos();
-  images.forEach(x => { URL.revokeObjectURL(x.src); if (x.url) URL.revokeObjectURL(x.url); });
   buffers.clear();
   images.length = clips.length = takes = 0;
   $('title').value = '';
@@ -547,6 +551,7 @@ async function restore() {
     refresh();
     if (images.length || clips.length) say('Your last project is back.');
     ready = true;
+    commit();
   } catch {
     say('Saved files could not be loaded, so changes will not be saved this time.');
   }
