@@ -102,15 +102,41 @@ function fit(el, x, y, w, h) {
   g.drawImage(el, x + (w - iw * k) / 2, y + (h - ih * k) / 2, iw * k, ih * k);
 }
 
+// Fades are automatic: slides blend into each other, and the export fades in and out.
+const FADE = .5, old = document.createElement('canvas');
+let shown, since = -1e4, dim = 0;
+
 // The author strip sits below the picture, inside the video itself.
 function draw() {
   const el = media.get(meta.items[cur]?.id)?.el;
   if (el?.play && (el.seeking || el.readyState < 2)) return;
   const W = cv.width, H = cv.height, bar = face || meta.name ? Math.round(Math.min(W, H) * .16) : 0;
+  const id = meta.items[cur]?.id;
+  if (id !== shown) {
+    // The canvas still holds the previous slide, so keep a copy to fade out.
+    old.width = W;
+    old.height = H;
+    old.getContext('2d').drawImage(cv, 0, 0);
+    since = shown ? performance.now() : -1e4;
+    shown = id;
+  }
   g.fillStyle = '#000';
   g.fillRect(0, 0, W, H);
   if (el) fit(el, 0, 0, W, H - bar);
-  if (!bar) return;
+  const left = 1 - (performance.now() - since) / (FADE * 1000);
+  if (left > 0) {
+    g.globalAlpha = left;
+    g.drawImage(old, 0, 0, W, H);
+    g.globalAlpha = 1;
+  }
+  if (bar) author(W, H, bar);
+  if (dim) {
+    g.fillStyle = `rgba(0,0,0,${dim})`;
+    g.fillRect(0, 0, W, H);
+  }
+}
+
+function author(W, H, bar) {
   g.fillStyle = '#2a2147';
   g.fillRect(0, H - bar, W, bar);
   const r = bar * .36, cy = H - bar / 2;
@@ -191,6 +217,7 @@ async function make() {
     for (const t of meta.takes) buffers.push(await actx.decodeAudioData(await (await get(t.id)).arrayBuffer()));
     const out = actx.createMediaStreamDestination();
     const first = meta.takes[0].events[0];
+    dim = 1;
     show(meta.items.findIndex(x => x.id === first.id), first.off);
     await new Promise(ok => setTimeout(ok, 500));
     show(cur, first.off);
@@ -221,6 +248,7 @@ async function make() {
         if (i !== cur || (el?.play && Math.abs(el.currentTime - e.off) > .3)) show(i, e.off);
         else el?.play?.().catch(() => {});
       }
+      dim = Math.min(1, Math.max(0, 1 - t / FADE, 1 - (at - t) / FADE));
       say(`Exporting ${clock(Math.max(0, t))} of ${clock(at)}. Keep this screen open.`);
       if (why || t >= at) done();
       else frame = requestAnimationFrame(tick);
@@ -241,6 +269,7 @@ async function make() {
     why = 'Export failed. Please try again.';
   }
   cancelAnimationFrame(frame);
+  dim = 0;
   nodes.forEach(n => n.disconnect());
   stream?.getTracks().forEach(t => t.stop());
   lock?.release().catch(() => {});
