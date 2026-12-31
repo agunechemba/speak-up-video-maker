@@ -16,12 +16,14 @@
 <main>
   <section class="stage">
     <canvas id="screen" width="720" height="1280" aria-label="Video preview"></canvas>
-    <progress id="bar" value="0" max="1" aria-label="Progress"></progress>
+    <input type="range" id="bar" value="0" max="1" step="any" aria-label="Position in video">
+    <output id="pos">0.0s / 0.0s</output>
   </section>
   <div id="editor">
     <section>
       <h2>Pictures</h2>
       <label class="add">Add pictures<input id="imgIn" type="file" accept="image/*" multiple></label>
+      <p class="hint">Preview or drag the slider to the right moment, then tap “Start here” on a picture. Leave a time blank to space it evenly.</p>
       <ul id="imgList" class="thumbs"></ul>
     </section>
     <section>
@@ -40,6 +42,15 @@
         <option value="1280x720">Wide 16:9</option>
       </select></label>
       <label>Wave color<input id="color" type="color" value="#ffc53d"></label>
+    </section>
+    <section class="settings">
+      <label>Transition<select id="fx">
+        <option value="fade">Fade</option><option value="cut">None (cut)</option>
+        <option value="left">Slide left</option><option value="up">Slide up</option>
+        <option value="zoom">Zoom in</option><option value="wipe">Wipe</option>
+      </select></label>
+      <label>Seconds<input id="dur" type="number" min="0.2" max="3" step="0.1" value="0.6"></label>
+      <button id="fxAll">Use this transition on all pictures</button>
     </section>
     <button id="clear">Clear project</button>
   </div>

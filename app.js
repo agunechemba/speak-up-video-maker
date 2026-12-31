@@ -22,14 +22,14 @@ const store = async (mode, action) => {
 };
 function saveProject() {
   if (!ready) return;
-  const strip = list => list.map(({ blob, name }) => ({ blob, name }));
+  const strip = list => list.map(({ blob, name, start, end, at, fx }) => ({ blob, name, start, end, at, fx }));
   const data = { images: strip(images), sounds: strip(clips) };
   saving = saving.then(() => store('readwrite', s => s.put(data, 'current')))
     .catch(() => say('Could not save on this device. Storage may be full or blocked.'));
 }
 function saveSettings() {
   try {
-    localStorage.setItem('speakup', JSON.stringify({ title: $('title').value, shape: $('shape').value, color: $('color').value }));
+    localStorage.setItem('speakup', JSON.stringify({ title: $('title').value, shape: $('shape').value, color: $('color').value, fx: $('fx').value, dur: $('dur').value }));
   } catch {}
 }
 function sync() {
@@ -43,17 +43,62 @@ const say = text => $('msg').textContent = text;
 const audio = () => actx || (actx = new (window.AudioContext || window.webkitAudioContext)());
 const clock = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
 
-function cover(img) {
-  const k = Math.max(cv.width / img.width, cv.height / img.height);
+const len = c => c.end - c.start;
+const secs = s => s.toFixed(1) + 's';
+const now = () => $('bar').value * total;
+
+// When each picture starts: typed times are kept, blank ones are spaced evenly between them.
+function timeline() {
+  const at = images.map((x, i) => i ? x.at : 0);
+  for (let i = 1; i < at.length; i++) {
+    if (at[i] != null) continue;
+    let j = i;
+    while (j < at.length && at[j] == null) j++;
+    const from = at[i - 1], to = Math.max(from, j < at.length ? Math.min(at[j], total) : total);
+    for (let k = i; k < j; k++) at[k] = from + (to - from) * (k - i + 1) / (j - i + 1);
+  }
+  let last = 0;
+  return at.map(v => last = Math.max(last, Math.min(v, total)));
+}
+
+function cover(img, zoom = 1) {
+  const k = Math.max(cv.width / img.width, cv.height / img.height) * zoom;
   const w = img.width * k, h = img.height * k;
   g.drawImage(img, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
 }
 
-function draw(t = 0) {
+function picture(t) {
+  if (!images.length) return;
+  const at = timeline();
+  let i = 0;
+  while (total && i + 1 < at.length && at[i + 1] <= t) i++;
+  const { img, fx } = images[i];
+  const span = Math.min(+$('dur').value || .6, (at[i + 1] ?? total) - at[i]);
+  // Transitions only animate during playback, so a paused frame shows the whole picture.
+  const k = job && i && fx !== 'cut' && span > 0 ? Math.min(1, (t - at[i]) / span) : 1;
+  if (k >= 1) return cover(img);
+  const W = cv.width, H = cv.height, old = images[i - 1].img;
+  cover(old);
+  g.save();
+  if (fx === 'fade') g.globalAlpha = k;
+  if (fx === 'zoom') g.globalAlpha = k;
+  if (fx === 'left') g.translate(W * (1 - k), 0);
+  if (fx === 'up') g.translate(0, H * (1 - k));
+  if (fx === 'wipe' || fx === 'left' || fx === 'up') {
+    g.beginPath();
+    g.rect(0, 0, fx === 'wipe' ? W * k : W, H);
+    g.clip();
+  }
+  cover(img, fx === 'zoom' ? 1.4 - .4 * k : 1);
+  g.restore();
+}
+
+function draw(t = now()) {
   const W = cv.width, H = cv.height, p = total ? t / total : 0;
   g.fillStyle = '#2a2147';
   g.fillRect(0, 0, W, H);
-  if (images.length) cover(images[Math.min(images.length - 1, Math.floor(p * images.length))].img);
+  picture(t);
+  $('pos').textContent = `${secs(t)} / ${secs(total)}`;
   const shade = g.createLinearGradient(0, H * .5, 0, H);
   shade.addColorStop(0, 'transparent');
   shade.addColorStop(1, 'rgba(0,0,0,.85)');
@@ -72,16 +117,17 @@ function draw(t = 0) {
 
 // One loudest sample per bar, measured across all clips in order.
 function measure() {
-  total = clips.reduce((sum, c) => sum + c.buffer.duration, 0);
+  total = clips.reduce((sum, c) => sum + len(c), 0);
   peaks = new Array(BARS).fill(0);
   let at = 0;
-  for (const { buffer } of clips) {
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < data.length; i += 64) {
-      const bar = Math.min(BARS - 1, Math.floor((at + i / buffer.sampleRate) / total * BARS));
+  for (const c of clips) {
+    const data = c.buffer.getChannelData(0), rate = c.buffer.sampleRate;
+    const first = Math.floor(c.start * rate), last = Math.min(data.length, Math.floor(c.end * rate));
+    for (let i = first; i < last; i += 64) {
+      const bar = Math.min(BARS - 1, Math.floor((at + i / rate - c.start) / total * BARS));
       peaks[bar] = Math.max(peaks[bar], Math.abs(data[i]));
     }
-    at += buffer.duration;
+    at += len(c);
   }
   const top = Math.max(.01, ...peaks);
   peaks = peaks.map(v => v / top);
@@ -95,7 +141,12 @@ function tools(list, i) {
     b.textContent = text;
     b.setAttribute('aria-label', label);
     b.disabled = off;
-    b.onclick = () => { action(); refresh(); };
+    b.onclick = () => {
+      const slots = images.map(x => x.at); // times stay in their slots when pictures move
+      action();
+      if (list === images && text === '↑') images.forEach((x, k) => x.at = slots[k]);
+      refresh();
+    };
     box.append(b);
   };
   add('↑', 'Move earlier', () => list.splice(i - 1, 0, ...list.splice(i, 1)), i === 0);
@@ -106,34 +157,104 @@ function tools(list, i) {
   return box;
 }
 
-function refresh() {
+function field(text, value, onchange) {
+  const label = document.createElement('label'), input = document.createElement('input');
+  Object.assign(input, { type: 'number', min: 0, step: .1, value, inputMode: 'decimal' });
+  input.onchange = () => onchange(input);
+  label.append(text, input);
+  return label;
+}
+
+function button(text, action) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  b.onclick = action;
+  return b;
+}
+
+let sample;
+const hush = () => { sample?.stop(); sample = null; };
+
+async function listen(c) {
+  hush();
+  await audio().resume();
+  sample = audio().createBufferSource();
+  sample.buffer = c.buffer;
+  sample.connect(audio().destination);
+  sample.start(0, c.start, len(c));
+}
+
+// Redraw and save without rebuilding the lists, so the field being tapped keeps focus.
+function update() {
   measure();
-  $('imgList').replaceChildren(...images.map((item, i) => {
-    const li = document.createElement('li'), img = new Image();
-    img.src = item.src;
-    img.alt = item.name;
-    li.append(img, tools(images, i));
-    return li;
-  }));
-  $('sndList').replaceChildren(...clips.map((c, i) => {
-    const li = document.createElement('li'), name = document.createElement('span');
-    name.textContent = `${i + 1}. ${c.name} (${clock(c.buffer.duration)})`;
-    li.append(name, tools(clips, i));
-    return li;
-  }));
+  const at = timeline();
+  $('imgList').querySelectorAll('input').forEach((input, i) => input.placeholder = secs(at[i]));
+  $('sndList').querySelectorAll('.name').forEach((el, i) => el.textContent = `${i + 1}. ${clips[i].name} (${clock(len(clips[i]))})`);
   $('result').hidden = true;
-  $('bar').value = 0;
   draw();
   saveProject();
 }
 
-async function addSound(blob, name) {
+function setStart(i, value) {
+  const before = images.slice(0, i).reduce((m, x) => Math.max(m, x.at || 0), 0);
+  const after = images.slice(i + 1).reduce((m, x) => x.at == null ? m : Math.min(m, x.at), total || MAX);
+  images[i].at = value === '' ? null : Math.round(Math.max(before, Math.min(+value, after)) * 10) / 10;
+  $('imgList').querySelectorAll('input')[i].value = images[i].at ?? '';
+  update();
+}
+
+function refresh() {
+  hush();
+  $('imgList').replaceChildren(...images.map((item, i) => {
+    const li = document.createElement('li'), img = new Image();
+    img.src = item.src;
+    img.alt = item.name;
+    const start = field('Starts at (s)', i ? item.at ?? '' : 0, input => setStart(i, input.value));
+    const here = button('Start here', () => setStart(i, now()));
+    start.querySelector('input').disabled = here.disabled = !i;
+    const select = $('fx').cloneNode(true);
+    select.removeAttribute('id');
+    select.setAttribute('aria-label', 'Transition into this picture');
+    select.value = item.fx;
+    select.disabled = !i;
+    select.onchange = () => { item.fx = select.value; update(); };
+    li.append(img, start, here, select, tools(images, i));
+    return li;
+  }));
+  $('sndList').replaceChildren(...clips.map((c, i) => {
+    const li = document.createElement('li'), name = document.createElement('span');
+    name.className = 'name';
+    const set = (key, input) => {
+      const others = clips.reduce((sum, x) => sum + (x === c ? 0 : len(x)), 0);
+      let v = Math.max(0, Math.min(+input.value || 0, c.buffer.duration));
+      if (key === 'start') v = Math.max(Math.min(v, c.end - .1), c.end - (MAX - others), 0);
+      else v = Math.min(Math.max(v, c.start + .1), c.start + MAX - others, c.buffer.duration);
+      c[key] = v;
+      input.value = +v.toFixed(2);
+      hush();
+      update();
+    };
+    const trim = document.createElement('div');
+    trim.className = 'trim';
+    trim.append(
+      field('Cut from (s)', +c.start.toFixed(2), input => set('start', input)),
+      field('Cut to (s)', +c.end.toFixed(2), input => set('end', input)),
+      button('Listen', () => listen(c)),
+      button('Stop', hush));
+    li.append(name, tools(clips, i), trim);
+    return li;
+  }));
+  update();
+}
+
+async function addSound(blob, name, saved = {}) {
   busy(1);
   try {
     const buffer = await audio().decodeAudioData(await blob.arrayBuffer());
     measure();
-    if (total + buffer.duration > MAX) return say('Sounds can total 10 minutes at most. Skipped ' + name);
-    clips.push({ buffer, blob, name });
+    const start = saved.start || 0, end = Math.min(saved.end ?? buffer.duration, buffer.duration);
+    if (total + end - start > MAX + .01) return say('Sounds can total 10 minutes at most. Skipped ' + name);
+    clips.push({ buffer, blob, name, start, end });
     refresh();
     say(`Added ${name}. Total ${clock(total)}.`);
   } catch {
@@ -143,10 +264,10 @@ async function addSound(blob, name) {
   }
 }
 
-async function addImage(blob, name) {
+async function addImage(blob, name, saved = {}) {
   const src = URL.createObjectURL(blob), img = new Image();
   img.src = src;
-  try { await img.decode(); images.push({ img, src, blob, name }); }
+  try { await img.decode(); images.push({ img, src, blob, name, at: saved.at ?? null, fx: saved.fx || $('fx').value }); }
   catch { URL.revokeObjectURL(src); say('Could not open ' + name); }
 }
 
@@ -201,11 +322,14 @@ $('rec').onclick = async () => {
 
 async function run(save) {
   if (job) return job.end(true);
+  hush();
   if (!clips.length) return say('Add a sound or record one first.');
   const type = save && window.MediaRecorder && TYPES.find(t => MediaRecorder.isTypeSupported(t));
   if (save && (!type || !cv.captureStream)) return say('This browser cannot make MP4. Use an up-to-date Chrome, Edge or Safari.');
 
+  const from = !save && $('bar').value < .999 ? now() : 0;
   const me = job = { end() {} };
+  $('bar').disabled = true;
   const button = $(save ? 'make' : 'preview'), other = $(save ? 'preview' : 'make');
   const label = button.textContent;
   button.textContent = 'Cancel';
@@ -217,6 +341,7 @@ async function run(save) {
   let stream, rec, frame, lock;
   const reset = () => {
     job = null;
+    $('bar').disabled = false;
     button.textContent = label;
     other.disabled = false;
     $('editor').inert = false;
@@ -244,7 +369,7 @@ async function run(save) {
     let out = ctx.destination;
     if (save) {
       out = ctx.createMediaStreamDestination();
-      draw();
+      draw(0);
       stream = cv.captureStream(30);
       stream.addTrack(out.stream.getAudioTracks()[0]);
       rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 3e6, audioBitsPerSecond: 128000 });
@@ -254,19 +379,22 @@ async function run(save) {
     }
     const t0 = ctx.currentTime + .05;
     let at = t0;
-    for (const { buffer } of clips) {
+    let skip = from;
+    for (const c of clips) {
+      if (skip >= len(c)) { skip -= len(c); continue; }
       const n = ctx.createBufferSource();
-      n.buffer = buffer;
+      n.buffer = c.buffer;
       n.connect(out);
-      n.start(at);
-      at += buffer.duration;
+      n.start(at, c.start + skip, len(c) - skip);
+      at += len(c) - skip;
+      skip = 0;
       nodes.push(n);
     }
     say(save ? 'Creating your video. Keep this screen open.' : 'Playing preview.');
     const tick = () => {
-      const t = Math.min(total, Math.max(0, ctx.currentTime - t0));
-      draw(t);
+      const t = Math.min(total, from + Math.max(0, ctx.currentTime - t0));
       $('bar').value = t / total;
+      draw(t);
       if (t >= total) me.end(false);
       else frame = requestAnimationFrame(tick);
     };
@@ -295,6 +423,10 @@ $('preview').onclick = () => run(false);
 $('make').onclick = () => run(true);
 $('share').onclick = () => navigator.share({ files: [file] }).catch(() => {});
 $('title').oninput = $('color').oninput = () => { $('result').hidden = true; saveSettings(); draw(); };
+$('bar').oninput = () => draw();
+$('fx').onchange = saveSettings;
+$('dur').onchange = () => { $('result').hidden = true; saveSettings(); };
+$('fxAll').onclick = () => { images.forEach(x => x.fx = $('fx').value); refresh(); say('Transition applied to all pictures.'); };
 $('shape').onchange = e => {
   [cv.width, cv.height] = e.target.value.split('x').map(Number);
   $('result').hidden = true;
@@ -324,6 +456,7 @@ $('clear').onclick = () => {
   [...images, ...clips].forEach(x => x.src && URL.revokeObjectURL(x.src));
   images.length = clips.length = takes = 0;
   $('title').value = '';
+  $('bar').value = 0;
   saveSettings();
   refresh();
   say('Project cleared.');
@@ -334,6 +467,8 @@ async function restore() {
     const s = JSON.parse(localStorage.getItem('speakup')) || {};
     if (s.title) $('title').value = s.title;
     if (s.color) $('color').value = s.color;
+    if (s.fx) $('fx').value = s.fx;
+    if (s.dur) $('dur').value = s.dur;
     if (s.shape) {
       $('shape').value = s.shape;
       [cv.width, cv.height] = $('shape').value.split('x').map(Number);
@@ -344,8 +479,8 @@ async function restore() {
   $('editor').inert = true;
   try {
     const data = await store('readonly', s => s.get('current'));
-    for (const x of data?.images || []) await addImage(x.blob, x.name);
-    for (const x of data?.sounds || []) await addSound(x.blob, x.name);
+    for (const x of data?.images || []) await addImage(x.blob, x.name, x);
+    for (const x of data?.sounds || []) await addSound(x.blob, x.name, x);
     takes = Math.max(0, ...clips.map(c => +(/^Recording (\d+)$/.exec(c.name)?.[1] || 0)));
     refresh();
     if (images.length || clips.length) say('Your last project is back.');
